@@ -1,10 +1,10 @@
 # HTTP Request Smuggling: an argument between two parsers, and the users lose
 
-Two proxies, one diagram. That is what I found on two separate CDN-fronted estates where the desync lived for years -- the client's own internal proxies stacked during a migration, both kept "temporarily," never tested as a pair. Smuggling is the one web vulnerability class that is a property of the architecture, not the application. Every request I send crosses at least two HTTP parsers, and the RFCs leave enough ambiguity that the two parsers can disagree about where a request ends. When they disagree, I can hide a second request inside the body of the first, and that smuggled request executes on a connection shared with other users. From running this class against CDN-fronted estates: smuggling is a structural risk you inherit every time you add a proxy layer, and the modern stack -- HTTP/2 termination, service meshes, layered WAFs -- multiplies the parser count faster than it multiplies the parser tests.
+Two proxies, one diagram: the finding on two CDN-fronted estates where the desync lived for years -- internal proxies stacked during a migration, both kept "temporarily," never tested as a pair. Smuggling is the one web vulnerability class that is a property of the architecture, not the application. Every request crosses at least two HTTP parsers, and the RFCs leave enough ambiguity for them to disagree about where a request ends. When they disagree, I can hide a second request inside the body of the first, and that smuggled request executes on a connection shared with other users. Smuggling is a structural risk inherited with every proxy layer, and the modern stack -- HTTP/2 termination, service meshes, layered WAFs -- multiplies parser count faster than parser tests.
 
 ## The parser pact: a mental model
 
-Call it the parser pact: every hop in the request path is a pair of programs that must agree, byte for byte, on where each message ends. The pact is never written down, never tested as a pair, and exists only as long as both parsers resolve every framing ambiguity the same way. Smuggling is what happens when the pact breaks, and the model explains three things clients otherwise find confusing. First, why the same application is safe yesterday and vulnerable today: nobody changed the app -- one parser got patched or replaced, and the pair's consensus silently changed. Second, why severity scales with connection sharing: the pact is per-connection, so a back-end connection reused by hundreds of users carries one attacker's desync into hundreds of victims. Third, why the fix is never at the application layer: the application is not a party to the pact; it just receives whatever the last hop agreed to forward. When I review an architecture, I count the pact pairs -- edge to CDN, CDN to WAF, WAF to LB, LB to origin -- and each pair is a test target.
+Call it the parser pact: every hop in the request path is a pair of programs that must agree byte for byte on where each message ends. The pact is never written down, never tested as a pair, and exists only while both parsers resolve every framing ambiguity identically. Smuggling is what happens when the pact breaks, and the model explains three things clients otherwise find confusing. First, why the same app is safe yesterday and vulnerable today: nobody changed the app -- one parser got patched, and the pair's consensus silently changed. Second, why severity scales with connection sharing: a back-end connection reused by hundreds of users carries one attacker's desync into hundreds of victims. Third, why the fix is never at the application layer: the app is not a party to the pact; it receives whatever the last hop forwarded. When I review an architecture, I count the pact pairs -- edge to CDN, CDN to WAF, WAF to LB, LB to origin -- and each pair is a test target.
 
 ## The mechanics, stated precisely
 
@@ -23,11 +23,11 @@ GET /404check HTTP/1.1
 X: 
 ```
 
-If the next request on the connection receives the 404check response, the back end parsed my second request out of the body -- desync confirmed. The payload design is where the craft lives: the smuggled prefix must land on a victim's request such that the victim's own headers complete the smuggled request -- the classic capture is the victim's `Cookie` and `Authorization` headers appended into a request whose path I control, which turns a desync into credential capture, not just a WAF bypass.
+If the next request on the connection gets the 404check response, the back end parsed my second request out of the body -- desync confirmed. The craft is in the payload design: the smuggled prefix must land so the victim's own headers complete it -- the classic capture appends the victim's `Cookie` and `Authorization` to a request whose path I control, turning a desync into credential capture, not just a WAF bypass.
 
 ## The HTTP/2 downgrade problem
 
-The current frontier is H2.CL and H2.TE. A modern edge accepts HTTP/2, then must re-serialize the request as HTTP/1.1 to talk to an origin that does not speak h2, and the downgrade implementation is where ambiguity is reborn: if the downgrade honors a client-supplied Content-Length header while rebuilding the framing, or if a CRLF inside a header value survives serialization, the attacker controls the boundary again. James Kettle's browser-powered desync research formalized the client-side half -- a browser can be made to desync itself from a vulnerable server, which makes the attack usable against real victims rather than only in Burp. Apache's mod_proxy had a concrete instance of the class (CVE-2023-25690, where HTTP/2-to-HTTP/1.1 rewriting in some RewriteRule configurations enabled request smuggling), and 2023's HTTP/2 Rapid Reset flood (CVE-2023-44487) is the reminder that the protocol transition itself is attack surface. The point I put in every report: your vendors' interoperability matrix is your attack surface, and no application security process -- not SAST, not DAST, not dependency scanning -- covers product-pair behavior.
+The frontier is H2.CL and H2.TE: a modern edge accepts HTTP/2 then re-serializes to HTTP/1.1 for origins that do not speak h2, and the downgrade implementation is where ambiguity is reborn. if the downgrade honors a client-supplied Content-Length header while rebuilding the framing, or if a CRLF inside a header value survives serialization, the attacker controls the boundary again. James Kettle's browser-powered desync research formalized the client-side half -- a browser can be made to desync itself from a vulnerable server, which makes the attack usable against real victims rather than only in Burp. Apache's mod_proxy had a concrete instance of the class (CVE-2023-25690, where HTTP/2-to-HTTP/1.1 rewriting in some RewriteRule configurations enabled request smuggling), and 2023's HTTP/2 Rapid Reset flood (CVE-2023-44487) is the reminder that the protocol transition itself is attack surface. The point I put in every report: your vendors' interoperability matrix is your attack surface, and no application security process -- not SAST, not DAST, not dependency scanning -- covers product-pair behavior.
 
 ## The operator decision path
 
@@ -49,7 +49,7 @@ A desync by itself is a curiosity; severity comes from the chain, and the chain 
 | Response-queue poisoning | smuggled request desyncs responses; victims receive each other's responses | bounded but total on the connection | session crossover proof |
 | WAF bypass | WAF sees request 1, origin executes request 2 | targeted | two logs, one packet stream |
 
-Cache poisoning is the highest-value chain because one request becomes mass compromise; I demonstrate it only on a cache path designated safe by the client, or on staging with matching proxy versions. Credential capture I demonstrate exclusively against accounts I control. The triage rule I hold: never let a smuggling test become the incident -- the class is powerful enough that the restraint is the professionalism.
+Cache poisoning is the highest-value chain: one request becomes mass compromise; I demonstrate it only on a cache path designated safe by the client, or on staging with matching proxy versions. Credential capture I demonstrate exclusively against accounts I control. The triage rule I hold: never let a smuggling test become the incident -- the class is powerful enough that the restraint is the professionalism.
 
 ## Opsec and cost accounting
 
@@ -85,11 +85,47 @@ What remains observable when a desync is being exploited: response-queue anomali
 | cache object header mismatch | CDN cache telemetry | poisoned cache | low |
 | 400/500 bursts on one back-end | origin metrics | wedged connections | medium |
 
-And log the full framing-relevant headers (Content-Length, Transfer-Encoding, Connection, Content-Encoding) verbatim at both layers, because the differential between the two logs is the only durable forensic record a desync leaves.
+And log the framing-relevant headers (Content-Length, Transfer-Encoding, Connection, Content-Encoding) verbatim at both layers, because the differential between the two logs is the only durable forensic record a desync leaves.
 
 The lesson from those two stacked internal proxies generalizes: every undocumented proxy layer is an unaudited parser pair, and migrations are where they breed. If nobody can name every HTTP parser between the browser and your origin, that list -- not the application -- is your attack surface.
 
 **I will defend this line anywhere: HTTP request smuggling is not an application vulnerability -- it is an argument between two of your proxies, and the users lose.**
+
+## The dialectic: the strongest anti-smuggling posture, honestly
+
+The strongest version of this defense is real: HTTP/2 end-to-end with no downgrade, strict RFC 7230 parsing at every hop that rejects rather than interprets ambiguity, connection reuse disabled on untrusted pools, and -- the part everyone skips -- a documented inventory of every parser pair with a named owner. Modern Envoy, nginx, HAProxy, and the major CDNs ship hardened framing parsers; a greenfield estate on current versions has to work to be vulnerable, and the two estates I test where it is fully implemented bounce every probe I own. The bypass evolution concentrated where hardening is newest and skew is oldest: an appliance EOL in 2019 behind a 2024 mesh sidecar, and the downgrade path itself -- half of origin fleets still speak only HTTP/1.1, and CVE-2023-25690 is published proof that re-serialization is where consensus dies. The second evolution is organizational: hardened defaults get disabled for a legacy integration -- "Content-Length must pass through for the payment partner" -- and the pact breaks at exactly one pair, quietly. Where it genuinely holds: any pair of current parsers negotiating plain HTTP/1.1. Where it does not: estates terminating HTTP/2 at pre-2023 edges, and every path where a business exception punched a hole in normalization. I lose probes to that defense regularly, and the losses are the finding: they name which pairs to re-test after the next upgrade.
+
+## End-to-end trace: one request, two parsers, one victim
+
+Follow one artifact: a 130-byte CL.TE probe, then the same mechanism wearing a victim's traffic. Hop 1: my request leaves with `Content-Length: 33` and `Transfer-Encoding: chunked` both present -- an ambiguity, not yet an attack. Hop 2: the edge parses it, honors Content-Length, and forwards one complete request. Transition: parser A resolves the ambiguity; the disagreement is latent. Hop 3: the origin parses the same bytes, honors chunked, ends the body at the `0\r\n\r\n` terminator -- and the remaining 33 bytes are a new request in its read buffer. Transition: body becomes request; the pact is broken. Hop 4: the next request on that pooled connection is appended after my prefix; the origin executes `GET /404check` with the victim's Cookie and Authorization attached. Hop 5: the response, built for a request the victim never sent, lands in the victim's slot, and the queue stays offset until the connection dies. Five hops, one packet capture; the only durable artifact is the disagreement between two log streams. Every defense control maps to one hop -- reject-at-edge kills hop 2's tolerance, no-downgrade kills hop 3's second parser, `http-reuse never` kills hop 4's pool -- which is why partial deployments leak: each control covers one hop and nothing else.
+
+## Actor tiers on the same desync
+
+Script kiddie: runs the Burp smuggler extension's default matrix at a bug bounty target, gets a timing anomaly, submits "possible smuggling" with no victim demonstration. Defenders see rejection-counter noise and one confusing ticket. Organized intrusion set: uses the desync surgically -- one ACL-bypass request reaching an admin surface with edge headers stripped, timed to a maintenance window, then never touches the pair again. Advanced/resourced actor: does not smuggle at all; they watch vendor release notes for the version pairs that re-open the ambiguity and hold the capability until a target shows the skew -- at which point the exploitation reads as a legitimate request stream. What each tier predicts: noise, then one anomalous origin log line, then an incident whose RCA finds two parsers that disagreed for months. The middle tier's origin-log differential is the only reliable early signal -- the dual-layer framing log above matters more than any WAF rule here.
+
+## Detection engineering: the origin-without-edge differential
+
+```yaml
+title: Origin Request With No Matching Edge Log Entry
+id: 9d4f7b23-6c1e-48a5-b8f2-3e7c0a9d1b56
+status: experimental
+logsource:
+    category: webserver
+detection:
+    selection_origin:
+        cs-method: 'GET'
+    correlation:
+        request_id_field: 'x-request-id'
+        missing_in: 'edge_access_log'
+    timeframe: 5m
+    condition: selection_origin and correlation
+```
+
+Rendered against dual-ingested edge and origin logs keyed on the edge-injected request ID. False-positive budget: request-ID loss on internal retries, health checks, and header-stripping proxies -- I budget 2-5% of origin requests as ID-less on an unnormalized estate, which is why the rule is deployable only after header preservation is verified; normalized estates drop below 0.1% and the alert turns high-signal. I accept the tuning cost because the miss case is credential capture on shared connections.
+
+## What I would hunt next
+
+Three adjacent surfaces this topic implies that nobody in my engagements has scoped. First, internal HTTP/2 meshes: east-west microservice traffic is a dense web of parser pairs nobody inventories, and the same framing consensus applies. Second, WebSocket upgrades: the Upgrade handshake is another boundary a proxy can mis-frame, and h2c smuggling is the published cousin. Third, the retry layer: SDKs and meshes retry on connection failure, so a desync-induced wedge magnifies one smuggled prefix into a request storm -- an availability event nobody attributes to parsing.
 
 ---
 
