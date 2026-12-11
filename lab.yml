@@ -1,0 +1,24 @@
+# Lab for http-request-smuggling: a deliberately desynchronized chain --
+# front.py trusts Content-Length, back.py trusts Transfer-Encoding, and the
+# probe poisons the connection between them. Build it, prove the desync, then
+# go look at how your real edge is configured.
+#
+# One-shot (from this directory):
+#   docker compose up -d            # chain on http://localhost:8092
+#   python ../v5-poc/http-request-smuggling-poc.py --probe 127.0.0.1 8092
+#   # offline mode needs no lab at all:
+#   python ../v5-poc/http-request-smuggling-poc.py
+#   docker compose down -v
+#
+# Expected probe outcome: victim response delayed or routed to /admin, i.e.
+# "verdict: DESYNC" or "verdict: TIMEOUT". Normalize one side's TE handling
+# (front.py, strip_transfer_encoding = True) and the probe goes quiet.
+
+services:
+  chain:
+    image: python:3.12-slim
+    command: python /app/front.py
+    volumes:
+      - ./http-request-smuggling-lab-app:/app:ro
+    ports:
+      - "8092:8092"
